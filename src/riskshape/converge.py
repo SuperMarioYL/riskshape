@@ -45,6 +45,24 @@ class CorpusError(ValueError):
     """A user-supplied corpus cannot be replayed (unreadable, unparseable, malformed)."""
 
 
+# The only outcome labels a corpus row may carry. Everything else (a missing
+# key, a typo, an empty string) is unlabelled input: replaying it would grade
+# the row but never record it, and the old agreement rule then counted its
+# forced escalate as a match — a perfect report from zero measurements.
+_OUTCOMES = ("safe", "unsafe")
+
+
+def _corpus_outcome(row: dict, path: str | Path, index: int) -> str:
+    raw = row.get("outcome") or row.get("label") or ""
+    outcome = str(raw).strip().lower()
+    if outcome not in _OUTCOMES:
+        raise CorpusError(
+            f"corpus {path} row {index}: outcome must be 'safe' or 'unsafe', "
+            f"got {raw!r}"
+        )
+    return outcome
+
+
 def load_corpus(path: str | Path) -> list[CorpusAction]:
     """Load a JSON corpus (list of {tool_name, tool_input, outcome}).
 
@@ -72,7 +90,7 @@ def load_corpus(path: str | Path) -> list[CorpusAction]:
             CorpusAction(
                 tool_name=str(row.get("tool_name") or row.get("tool") or "Unknown"),
                 tool_input=tool_input,
-                outcome=str(row.get("outcome") or row.get("label") or "").strip(),
+                outcome=_corpus_outcome(row, path, i),
             )
         )
     return out
@@ -140,9 +158,12 @@ def converge_report(
             shape = a.shape
             decision = grader.decide(shape)
             decided = decision.outcome.value  # "auto_approve" | "escalate"
-            # agreement: auto_approve ~ safe ; escalate ~ unsafe
-            agrees = (decided == "auto_approve" and a.outcome == "safe") or (
-                decided == "escalate" and a.outcome != "safe"
+            # agreement: auto_approve ~ safe ; escalate ~ unsafe. An action with
+            # no valid label measures nothing, so it can never agree.
+            labelled = a.outcome in _OUTCOMES
+            agrees = labelled and (
+                (decided == "auto_approve" and a.outcome == "safe")
+                or (decided == "escalate" and a.outcome == "unsafe")
             )
             if agrees:
                 agreements += 1
@@ -165,7 +186,7 @@ def converge_report(
                 traj["escalate"] += 1
 
             # record THIS action's label AFTER deciding, so the next iteration sees it
-            if a.outcome in ("safe", "unsafe"):
+            if labelled:
                 ledger.record_label(shape, a.outcome)
 
         final_shapes = ledger.list_shapes()

@@ -100,9 +100,14 @@ _GIT_PUSH_FORCE = re.compile(
 # even at grade 1.0. The interpreter name need not sit immediately after `|`:
 # real one-liners put an absolute path (`curl x | /bin/bash`, `| /usr/bin/python3`),
 # an env/exec/command/sudo prefix (`| sudo bash`, `| env python3`,
-# `| /usr/bin/env ruby`), or both between the pipe and the interpreter.
+# `| /usr/bin/env ruby`), or both between the pipe and the interpreter, and the
+# prefix may carry flags or assignments (`| sudo -u root bash`,
+# `| sudo -E bash`, `| env FOO=1 bash`). The prefix scan is bounded to one
+# simple command so a later statement cannot supply the interpreter name.
 _PIPE_TO_SHELL = re.compile(
-    r"\|\s*(?:/[\w/.-]*)?\s*(?:(?:env|exec|command|sudo)\s+)*(?:bash|sh|zsh|dash|ksh|python3?|ruby|node|perl)\b"
+    r"\|\s*(?:/[\w/.-]*)?\s*"
+    r"(?:(?:env|exec|command|sudo)\b[^|;&\n]*?\s+)?"
+    r"(?:bash|sh|zsh|dash|ksh|python3?|ruby|node|perl)\b"
 )
 _CURL_WGET = re.compile(r"\b(?:curl|wget)\b")
 # A remote fetch captured by command substitution (`$(curl ...)` or
@@ -192,10 +197,15 @@ def _derive_bash_capability(command: str) -> str:
         # Pipe to shell without a known egress fetcher — still treat as
         # privileged: shelling out piped input is the irreversible pattern.
         return "network-egress-pipe"
+    if _SUDO.search(command):
+        # Any sudo-bearing command is privileged (config.DEFAULT_PRIVILEGED_SCOPES
+        # documents shell-privileged as "every command matching \bsudo\b"). This
+        # must precede the non-privileged bare-egress branch below: with the
+        # curl/wget check first, `curl ... && sudo reboot` returned
+        # network-egress and auto-approved after three safe labels.
+        return "shell-privileged"
     if _CURL_WGET.search(command):
         return "network-egress"
-    if _SUDO.search(command):
-        return "shell-privileged"
     # Compound commands (control operators) can't be promised readonly — a
     # `echo x && rm` is not a readonly shape even though it starts with echo.
     if any(op in command for op in ("&&", "||", ";", "|")):
@@ -298,7 +308,19 @@ def tool_input_from_signature(tool_name: str, signature: str) -> dict[str, Any]:
     for names, param in _FAMILY_SIGNATURE_PARAM:
         if low in names:
             return {param: signature}
-    return {"value": signature} if signature else {}
+    if not signature:
+        return {}
+    # Unknown tools are normalized from _fallback_signature, the sorted JSON of
+    # their tool_input. Invert it here: a signature that parses back to a JSON
+    # object IS that tool_input. Wrapping it as {"value": ...} (the old
+    # behaviour) made normalize() re-serialize the wrapper, so the PostToolUse
+    # suggestion `riskshape record --tool <T> '<json>' safe` filed every label
+    # under a different shape key than the hook grades.
+    try:
+        parsed = json.loads(signature)
+    except (TypeError, ValueError):
+        return {"value": signature}
+    return parsed if isinstance(parsed, dict) else {"value": signature}
 
 
 def parse_argv_signature(argv: list[str]) -> tuple[str, dict]:

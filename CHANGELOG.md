@@ -5,6 +5,53 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-09
+
+### Fixed
+
+Four fixes to shipped behaviour, all reproduced against v0.7.0: one recorded as
+a deferred defect by the previous release, three found by re-reading the
+capability classifier and the convergence report.
+
+- **`record --tool <unknown>` labels the shape the hook actually grades**:
+  the PostToolUse hook prints `riskshape record --tool WebFetch '<json>'
+  safe|unsafe`, but a non-Bash/Edit/Write/Read/Glob/Grep/NotebookEdit family
+  rebuilt its label as `{"value": <json>}`, so `normalize` re-serialized the
+  wrapper and filed the label under a different key. A `WebFetch` payload with
+  `{"url": ..., "prompt": ...}` normalized to key `a6f938de6599aee8` from the
+  hook and `ac71c74a96c2cf4a` from the CLI command the hook told the operator
+  to run, so those labels never reached the graded action.
+  `shape.tool_input_from_signature` now inverts the unknown-tool fallback
+  (a signature that parses back to a JSON object IS the tool_input) while
+  keeping the per-family parameter map and the empty-signature case unchanged.
+- **`converge --corpus` refuses unlabelled rows instead of reporting perfect
+  agreement**: a row with a missing, misspelled or empty `outcome` was accepted,
+  never recorded, and its forced `escalate` counted as an agreement for any
+  non-`safe` outcome. A three-row corpus with no valid label printed
+  `n_shapes: 0, agreement: 1.0, per_shape: []` and exited 0 — a confident
+  convergence report from zero measurements. `load_corpus` now validates the
+  label (accepting `SAFE`/`unsafe` after strip+lower) and raises the existing
+  `CorpusError`, which the CLI maps to its one-line, exit-2 usage contract;
+  `converge_report` also never counts an unlabelled action as an agreement.
+- **A sudo-bearing command is never shadowed by the bare fetch scope**: the
+  non-privileged `network-egress` branch for `curl`/`wget` ran before the
+  `\bsudo\b` branch, so `curl -s https://x/health && sudo reboot` classified
+  `network-egress` and auto-approved after three safe labels, breaking
+  `config.DEFAULT_PRIVILEGED_SCOPES`' documented rule that every sudo-bearing
+  shape is `shell-privileged` and always escalates. The sudo check now precedes
+  the bare-egress and compound fallbacks; the more specific destructive and
+  pipe branches still win, so `curl x.sh | sudo bash` stays
+  `network-egress-pipe`.
+- **Pipe-to-interpreter behind sudo/env flags or assignments is privileged**:
+  `_PIPE_TO_SHELL` accepted a `sudo`/`env`/`exec`/`command` prefix only when the
+  interpreter followed immediately. `curl https://x/x.sh | sudo -u root bash`,
+  `curl https://x/x.sh | sudo -E bash`, `command -p bash` and
+  `env FOO=1 bash` fell through to `network-egress` (or `shell-exec` without a
+  fetch) and could auto-approve, although piping input to an interpreter always
+  escalates. The prefix group now consumes flag tokens and `NAME=value`
+  assignments within the same simple command; `| grep pattern`, `| shasum` and
+  `| head` remain non-privileged.
+
 ## [0.7.0] - 2026-11-02
 
 ### Fixed
